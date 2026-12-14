@@ -94,6 +94,7 @@ pub(crate) fn confirm_remove_unused(app: &mut TextureCraftApp, ui: &mut Ui) {
             count => trf("Removed {count} unused resources.", &[("count", &count)]),
         };
         app.toast(message, false);
+        app.announce_latest_toast();
     }
 }
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::file_dialogs::{Answer, Request};
@@ -137,12 +137,14 @@ fn removing_unused_resources_asks_before_cleanup_and_reports_the_result() {
     assert!(contains(&h, &kept));
     assert!(!contains(&h, &unused));
     assert!(h.state().toasts.iter().any(|toast| !toast.error && toast.text.contains("Removed 1 unused resource")));
+    assert!(h.get_all_by_label("Removed 1 unused resource.").any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite));
 
     invoke(&mut h, "file.removeUnused");
     h.run_steps(2);
     h.get_by_label("Remove").click();
     h.run_steps(2);
     assert!(h.state().toasts.iter().any(|toast| !toast.error && toast.text.contains("No unused resources")));
+    assert!(h.get_all_by_label("No unused resources to remove.").any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite));
 
     h.state_mut().run("edit.undo", Value::Null).unwrap();
     assert!(contains(&h, &unused));
