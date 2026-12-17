@@ -121,6 +121,28 @@ fn the_sample_picker_asks_to_save_only_after_a_path_is_chosen() {
     assert!(h.state().session.modified);
 }
 
+fn import_unused(h: &mut Harness<'_, TextureCraftApp>) -> String {
+    let png = texturecraft_engine::formats::gray16_png(1, 1, [0.5].into_iter()).unwrap();
+    h.state_mut().session.import_resource_bytes("unused.png", png).unwrap()
+}
+
+fn tab_to_remove(h: &mut Harness<'_, TextureCraftApp>) {
+    let hide_ui = h.state().ui.hide_ui;
+    assert!(h.get_by_label("Cancel").is_focused());
+
+    // Platform button order can put the title bar's close button between Cancel and Remove
+    for _ in 0..2 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.hide_ui, hide_ui, "Tab in the confirmation does not hide the panels");
+        if h.get_by_label("Remove").is_focused() {
+            return;
+        }
+    }
+
+    panic!("Tab did not reach Remove");
+}
+
 #[test]
 fn removing_unused_resources_asks_before_cleanup_and_reports_the_result() {
     use serde_json::{Value, json};
@@ -137,11 +159,10 @@ fn removing_unused_resources_asks_before_cleanup_and_reports_the_result() {
     invoke(&mut h, "file.removeUnused");
     h.run_steps(2);
     assert!(contains(&h, &unused), "the menu waits for confirmation");
-    let hide_ui = h.state().ui.hide_ui;
-    h.key_press(egui::Key::Tab);
-    h.run_steps(2);
-    assert_eq!(h.state().ui.hide_ui, hide_ui, "Tab in the confirmation does not hide the panels");
-    assert!(h.get_by_label("Cancel").is_focused() || h.get_by_label("Remove").is_focused(), "Tab focuses a button in the confirmation");
+    let question = "Remove resources with no references in this project? Undo restores them.";
+    assert!(h.get_all_by_label(question).any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite));
+
+    tab_to_remove(&mut h);
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert!(contains(&h, &unused));
@@ -157,7 +178,8 @@ fn removing_unused_resources_asks_before_cleanup_and_reports_the_result() {
 
     invoke(&mut h, "file.removeUnused");
     h.run_steps(2);
-    h.get_by_label("Remove").click();
+    tab_to_remove(&mut h);
+    h.key_press(egui::Key::Enter);
     h.run_steps(2);
     assert!(h.state().toasts.iter().any(|toast| !toast.error && toast.text.contains("No unused resources")));
     assert!(h.get_all_by_label("No unused resources to remove.").any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite));
@@ -167,8 +189,58 @@ fn removing_unused_resources_asks_before_cleanup_and_reports_the_result() {
 }
 
 #[test]
+fn resource_cleanup_ignores_an_outside_click_and_enter_cancels() {
+    let mut h = harness(false);
+    h.state_mut().ui.prefs.language = "en".into();
+    let unused = import_unused(&mut h);
+
+    invoke(&mut h, "file.removeUnused");
+    h.run_steps(2);
+    super::click_at(&mut h, egui::pos2(10.0, 10.0));
+
+    assert!(h.state().ui.windows.confirm_remove_unused.is_some());
+    assert!(h.get_by_label("Cancel").is_focused());
+    assert!(h.state().session.images.contains_key(&unused));
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+
+    assert!(h.state().ui.windows.confirm_remove_unused.is_none());
+    assert!(h.state().session.images.contains_key(&unused));
+}
+
+#[test]
+fn resource_cleanup_control_menu_asks_but_the_command_removes_immediately() {
+    use serde_json::json;
+    use texturecraft_ui_egui::control::handle;
+
+    let mut h = harness(false);
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let unused = import_unused(&mut h);
+    let params = json!({"id": "file.removeUnused"});
+
+    let reply = handle(h.state_mut(), &ctx, "ui.menu.invoke", &params);
+    h.run_steps(2);
+
+    assert_eq!(reply, json!({"ok": true, "result": null}));
+    assert!(h.state().session.images.contains_key(&unused));
+    assert!(h.get_by_label("Cancel").is_focused());
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let reply = handle(h.state_mut(), &ctx, "command.run", &params);
+
+    assert_eq!(reply["ok"], true);
+    assert!(reply["result"]["removed"].as_array().unwrap().contains(&json!(unused)));
+    assert!(!h.state().session.images.contains_key(&unused));
+    assert!(h.state().ui.windows.confirm_remove_unused.is_none());
+}
+
+#[test]
 fn escape_closes_the_resource_cleanup_dialog_without_cancelling_painting() {
     let mut h = harness(false);
+    h.state_mut().ui.prefs.language = "en".into();
     assert_eq!(h.state().ui.mode, texturecraft_ui_egui::state::Mode::Painting);
     texturecraft_engine::execute(&mut h.state_mut().session, "layer.add.paint", &serde_json::json!({})).unwrap();
     h.state_mut().session.begin_stroke_uv(texturecraft_engine::geom::glam::Vec2::splat(0.5), 1.0).unwrap();
@@ -177,7 +249,7 @@ fn escape_closes_the_resource_cleanup_dialog_without_cancelling_painting() {
     h.run_steps(2);
     assert!(h.state().ui.windows.confirm_remove_unused.is_some());
     assert!(h.state().session.stroke_active());
-    assert!(h.ctx.memory(|memory| memory.focused().is_none()));
+    assert!(h.get_by_label("Cancel").is_focused());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
 

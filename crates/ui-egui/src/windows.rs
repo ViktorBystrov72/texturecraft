@@ -62,7 +62,6 @@ pub(crate) fn remove_unused_confirmation_open(app: &TextureCraftApp) -> bool {
 }
 
 pub(crate) fn confirm_remove_unused(app: &mut TextureCraftApp, ui: &mut Ui) {
-    use craft_ui::contract::overlay::Outside;
     use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
     use craft_ui::dialog::Dialog;
     use craft_ui::display::Text;
@@ -77,15 +76,13 @@ pub(crate) fn confirm_remove_unused(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     let mut open = true;
     let response = Dialog::prompt(tr("Remove unused resources"))
-        .overlay(|mut overlay| {
-            overlay.dismiss = overlay.dismiss.outside(Outside::Absorb);
-            overlay
-        })
         .opened(Bind::bound(&mut open))
-        .initial_focus(Initial::Keep)
-        .buttons([FooterButton::new(tr("Cancel"), DialogRole::Cancel), FooterButton::new(tr("Remove"), DialogRole::Destructive)])
+        // Accept makes Cancel the safe default regardless of platform button order
+        .initial_focus(Initial::Default)
+        .buttons([FooterButton::new(tr("Cancel"), DialogRole::Accept), FooterButton::new(tr("Remove"), DialogRole::Destructive)])
         .show(ui, |ui, _| {
-            Text::new(tr("Remove resources with no references in this project? Undo restores them.")).show(ui);
+            let question = Text::new(tr("Remove resources with no references in this project? Undo restores them.")).show(ui);
+            ui.ctx().accesskit_node_builder(question.id, |node| node.set_live(egui::accesskit::Live::Polite));
         });
     if !open {
         app.ui.windows.confirm_remove_unused = None;

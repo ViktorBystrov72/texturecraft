@@ -103,10 +103,15 @@ fn backspace_leaves_the_path_while_resource_cleanup_is_open() {
     let path = h.state().session.tool.path.clone();
     assert_eq!(path.points.len(), 3);
 
+    h.state_mut().ui.prefs.language = "en".into();
     let ctx = h.ctx.clone();
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.removeUnused");
     h.run_steps(2);
     assert!(h.state().ui.windows.confirm_remove_unused.is_some());
+    assert!(h.get_by_label("Cancel").is_focused());
+
+    // The dialog still owns Backspace if focus leaves its buttons
+    h.ctx.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap()));
     assert!(h.ctx.memory(|memory| memory.focused().is_none()));
 
     key(&mut h, Key::Backspace);
