@@ -7,8 +7,10 @@
 //! - `session.inspect`: project, texture sets, layer stack, tool, camera, display, history.
 //! - `ui.inspect`: the UI state (panels, windows, mode, layout, viewport rect, who draws the title bar).
 //! - `ui.menu.list`: the menu catalog with ids, shortcuts and whether each is live.
-//! - `ui.menu.invoke {id}`: behave like a menu click (may open a window; `ui.resetUi` and `file.removeUnused` ask first).
-//!   For `file.removeUnused`, success means the question opened. Use `command.run` for immediate cleanup.
+//! - `ui.menu.invoke {id}`: behave like a menu click (may open a window; `ui.resetUi` asks first).
+//!   When enabled, `file.removeUnused` opens a confirmation dialog and returns `null`. With no project open,
+//!   the disabled item does nothing and still returns `null`. During project loading the request fails.
+//!   With a project open, use `command.run` for immediate cleanup.
 //!   `{id: "ui.layout.apply", name}` switches to the saved panel layout `name` (an error when there is none).
 //! - `ui.reset`: reset the panels, view settings and interface language at once, without the question the menu asks.
 //! - `ui.set {...}`: merge fields into the UI state (e.g. `{"layout":"Only3D"}`).
