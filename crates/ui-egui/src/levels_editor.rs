@@ -1,7 +1,7 @@
 //! Levels handles over a histogram; a handle opens labelled fields for exact values
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
-use texturecraft_engine::core::Levels;
+use texturecraft_engine::core::LevelsCurve;
 
 use crate::exact_entry_open::ExactEntryOpen;
 use crate::i18n::tr;
@@ -49,8 +49,13 @@ const VALUE_DECIMALS: usize = 3;
 /// Space kept around a printed value; a value closer to one already printed is left out
 const VALUE_SPACING: f32 = 2.0;
 
-/// Edits `levels` over the histograms in `series` (counts and colour, drawn in order); `Some(merge)` per change, `merge` true for a drag's later frames
-pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, series: &[(&[u32], Color32)], levels: &mut Levels) -> Option<bool> {
+/// Edits the curve over the drawn histogram and returns the undo merge flag and any focused number field
+pub(crate) fn levels_editor(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    series: &[(&[u32], Color32)],
+    levels: &mut LevelsCurve,
+) -> (Option<bool>, Option<Id>) {
     let height = EDITOR_HEIGHT;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let histogram_top = rect.top() + VALUE_ROW_HEIGHT + HANDLE_HEIGHT;
@@ -119,7 +124,7 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
     let open_id = id.with("exact_entry");
     let open = focus_value.is_some() || ui.data(|data| data.get_temp::<ExactEntryOpen>(open_id)).is_some();
     if !open {
-        return edit;
+        return (edit, None);
     }
 
     let fields = [LevelsHandle::InputLow, LevelsHandle::Gamma, LevelsHandle::InputHigh, LevelsHandle::OutputLow, LevelsHandle::OutputHigh];
@@ -147,8 +152,8 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
     }
 
     // The row closes once no field is being typed in; a field just asked for focus holds it from the next frame
-    let typing = fields.iter().any(|handle| ui.memory(|memory| memory.has_focus(id.with((handle, "value")))));
-    let keep_open = focus_value.is_some() || typing || invalid;
+    let focused_field = fields.iter().map(|handle| id.with((handle, "value"))).find(|&field| ui.memory(|memory| memory.has_focus(field)));
+    let keep_open = focus_value.is_some() || focused_field.is_some() || invalid;
     ui.data_mut(|data| {
         if keep_open {
             data.insert_temp(open_id, ExactEntryOpen);
@@ -157,7 +162,7 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
         }
     });
 
-    edit
+    (edit, focused_field)
 }
 
 /// Properties shows one effect at a time; its old cursor, draft and drag state must not accumulate
@@ -215,7 +220,7 @@ fn shown_value(value: f32) -> String {
 }
 
 /// Where `handle`'s value of `size` goes: over an input handle, under an output one, inside `rect`
-fn value_rect(rect: Rect, handle: LevelsHandle, levels: &Levels, size: egui::Vec2) -> Rect {
+fn value_rect(rect: Rect, handle: LevelsHandle, levels: &LevelsCurve, size: egui::Vec2) -> Rect {
     let x = track_x(&track(rect), handle.position(levels));
     let top = handle_top(rect, handle);
     let placed = if LevelsHandle::INPUT.contains(&handle) {
@@ -240,8 +245,11 @@ fn paint_histogram(ui: &Ui, well: Rect, series: &[(&[u32], Color32)]) {
     let fullest = series.iter().flat_map(|(counts, _)| counts.iter().copied()).max().unwrap_or(0).max(1) as f32;
     let buckets = series.iter().map(|(counts, _)| counts.len()).max().unwrap_or(0);
     let bar_width = well.width() / buckets.max(1) as f32;
+    let mut bars = Vec::new();
+
     for index in 0..buckets {
-        let bars: Vec<(u32, Color32)> = series.iter().map(|(counts, color)| (counts.get(index).copied().unwrap_or(0), *color)).collect();
+        bars.clear();
+        bars.extend(series.iter().map(|(counts, color)| (counts.get(index).copied().unwrap_or(0), *color)));
         let x = well.left() + index as f32 * bar_width;
         for (low, high, color) in bucket_segments(&bars) {
             let [bottom, top] = [low, high].map(|count| well.bottom() - well.height() * count as f32 / fullest);
@@ -254,26 +262,22 @@ fn paint_histogram(ui: &Ui, well: Rect, series: &[(&[u32], Color32)]) {
 }
 
 /// One bucket's bars (count, colour) as stacked segments (from count, to count, colour): each segment in the sum of the colours of every bar reaching it, so bars of equal height show as their mix instead of the last one drawn hiding the others
-fn bucket_segments(bars: &[(u32, Color32)]) -> Vec<(u32, u32, Color32)> {
-    let mut heights: Vec<u32> = bars.iter().map(|(count, _)| *count).filter(|count| *count > 0).collect();
-    heights.sort_unstable();
-    heights.dedup();
-
+fn bucket_segments(bars: &[(u32, Color32)]) -> impl Iterator<Item = (u32, u32, Color32)> + '_ {
     let mut low = 0;
-    let mut segments = Vec::with_capacity(heights.len());
-    for high in heights {
+    std::iter::from_fn(move || {
+        let high = bars.iter().map(|&(count, _)| count).filter(|&count| count > low).min()?;
         let reaching = bars.iter().filter(|(count, _)| *count >= high).map(|(_, color)| *color);
         let mix = reaching.fold(Color32::BLACK, |sum, color| {
             Color32::from_rgb(sum.r().saturating_add(color.r()), sum.g().saturating_add(color.g()), sum.b().saturating_add(color.b()))
         });
-        segments.push((low, high, mix));
+        let segment = (low, high, mix);
         low = high;
-    }
-    segments
+        Some(segment)
+    })
 }
 
 /// Each handle filled with its gray, the active one on top, and its value beside it, overlapping values left out
-fn paint_handles_and_values(ui: &Ui, rect: Rect, responses: &[(LevelsHandle, Response)], levels: &Levels) {
+fn paint_handles_and_values(ui: &Ui, rect: Rect, responses: &[(LevelsHandle, Response)], levels: &LevelsCurve) {
     let track = track(rect);
     let tokens = Tokens::get(ui.ctx());
     let painter = ui.painter();
@@ -333,7 +337,7 @@ fn handle_outline(x: f32, top: f32, points_down: bool) -> Vec<Pos2> {
 }
 
 /// Arrow keys move along the track; accessibility increment/decrement change the numeric value
-fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut Levels) -> Option<bool> {
+fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut LevelsCurve) -> Option<bool> {
     use egui::accesskit::{Action, ActionData};
 
     let mut next = *levels;
@@ -366,7 +370,7 @@ fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut 
 }
 
 /// Exact entry commits on Enter or focus loss; invalid input stays editable and Escape cancels
-fn number_field(ui: &mut Ui, id: Id, label: Id, handle: LevelsHandle, levels: &mut Levels, focus: bool, cancel: bool) -> (Option<bool>, bool) {
+fn number_field(ui: &mut Ui, id: Id, label: Id, handle: LevelsHandle, levels: &mut LevelsCurve, focus: bool, cancel: bool) -> (Option<bool>, bool) {
     let shown = handle.value(levels).to_string();
     let (mut text, mut invalid) = ui.data(|data| data.get_temp::<(String, bool)>(id)).unwrap_or_else(|| (shown.clone(), false));
     if focus || cancel {
@@ -426,9 +430,9 @@ mod tests {
     fn equal_component_bars_show_their_mix_and_a_lone_bar_its_own_colour() {
         let [red, green, blue] = [Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 200, 0), Color32::from_rgb(0, 0, 200)];
 
-        let equal = bucket_segments(&[(5, red), (5, green), (5, blue)]);
-        let stepped = bucket_segments(&[(2, red), (5, green), (0, blue)]);
-        let lone = bucket_segments(&[(4, blue)]);
+        let equal = bucket_segments(&[(5, red), (5, green), (5, blue)]).collect::<Vec<_>>();
+        let stepped = bucket_segments(&[(2, red), (5, green), (0, blue)]).collect::<Vec<_>>();
+        let lone = bucket_segments(&[(4, blue)]).collect::<Vec<_>>();
 
         assert_eq!(equal, [(0, 5, Color32::from_rgb(200, 200, 200))], "equal counts read as one neutral bar, not blue over the others");
         assert_eq!(stepped, [(0, 2, Color32::from_rgb(200, 200, 0)), (2, 5, green)], "where red ends green shows alone");
@@ -438,7 +442,7 @@ mod tests {
     #[test]
     fn switching_effects_releases_old_field_and_drag_state() {
         let context = egui::Context::default();
-        let mut levels = Levels::default();
+        let mut levels = LevelsCurve::default();
         for effect in 0..100 {
             context
                 .run_ui(egui::RawInput::default(), |ui| {

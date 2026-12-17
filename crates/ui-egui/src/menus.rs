@@ -162,6 +162,12 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return false;
     }
 
+    // The open project waits for the one being read
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return false;
+    }
+
     if UNAVAILABLE.contains(&id) {
         return false;
     }
@@ -239,7 +245,9 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         return;
     }
 
-    if matches!(id, "file.open" | "file.close") && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into())) {
+    if (id == "file.close" || (cfg!(target_arch = "wasm32") && id == "file.open"))
+        && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into()))
+    {
         return;
     }
 
@@ -277,7 +285,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
             app.run("display.set", serde_json::json!({"projectionGizmos": show}));
         }
         "ui.selectAllLayers" => crate::dock::request_select_all(app, ctx),
-        // The viewport reads the resolved key for the duration of the hold.
+        // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
         key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
         "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
@@ -539,6 +547,11 @@ fn recovery_takes_escape(app: &TextureCraftApp, ctx: &egui::Context) -> bool {
 
 /// Runs the commands bound to the keys pressed this frame, with no widget but the viewport focused, outside key capture
 pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return;
+    }
+
     // The modal owns the keyboard, even before its buttons take focus.
     if crate::windows::remove_unused_confirmation_open(app) {
         return;
