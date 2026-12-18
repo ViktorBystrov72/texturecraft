@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use texturecraft_engine::copy_claim::CopyClaim;
 
 use crate::{
     TextureCraftApp,
@@ -28,6 +29,15 @@ const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 impl TextureCraftApp {
     /// Validate the request, then read it on a worker. The current session remains in the window.
     pub(crate) fn start_load(&mut self, params: Value, after: AfterLoad, remaining_paths: VecDeque<PathBuf>) -> bool {
+        self.start_load_with_claim(params, after, remaining_paths, None)
+    }
+
+    pub(crate) fn start_recovery_load(&mut self, path: &str, claim: CopyClaim) -> bool {
+        let after = AfterLoad::Open { path: path.into() };
+        self.start_load_with_claim(json!({"path": path}), after, VecDeque::new(), Some(claim))
+    }
+
+    fn start_load_with_claim(&mut self, params: Value, after: AfterLoad, remaining_paths: VecDeque<PathBuf>, claim: Option<CopyClaim>) -> bool {
         if self.loading() {
             self.toast(tr("A project is already loading"), true);
             return false;
@@ -55,14 +65,20 @@ impl TextureCraftApp {
         let file_name = task.file_name();
         let project_id = self.session.project_id;
         let saved_data_revision = self.session.saved_data_revision();
-        let (sender, output) = mpsc::channel();
+        let (sender, output) = mpsc::sync_channel(1);
 
-        // A canceled worker drops its result before signaling completion
-        let finished = crate::spawn_worker("texturecraft-load", move || {
-            let _ = sender.send(task.run());
+        // A canceled worker drops its result before signaling completion; a worker that never started drops both
+        let (done, finished) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("texturecraft-load".into()).spawn(move || {
+            let result = task.run();
+
+            // The copy must remain claimed until the worker finishes reading it
+            drop(claim);
+            let _ = sender.send(result);
+            let _ = done.send(());
         });
-        if matches!(&after, AfterLoad::Create(_)) {
-            self.ui.windows.new_project = false;
+        if let Err(error) = spawned {
+            log::warn!("could not start the project loader: {error}");
         }
 
         self.load_job = Some(LoadJob { file_name, output, finished, after, project_id, saved_data_revision, remaining_paths, cancel_focus_requested: false });
@@ -77,15 +93,13 @@ impl TextureCraftApp {
         self.stopping_load = Some(job.finished);
         self.restore_load_form(job.after, job.project_id);
         self.toast(trf("Canceled loading {name}", &[("name", &job.file_name)]), false);
-        self.announce_latest_toast();
     }
 
     fn restore_load_form(&mut self, after: AfterLoad, project_id: u64) {
         if let AfterLoad::Create(form) = after
             && self.session.project_id == project_id
         {
-            self.ui.new_project = *form;
-            self.ui.windows.new_project = true;
+            crate::new_project_advanced::reopen(self, *form);
         }
     }
 
@@ -131,18 +145,14 @@ impl TextureCraftApp {
 
                 let message = if matches!(job.after, AfterLoad::Create(_)) { "Created {name}" } else { "Opened {name}" };
                 self.toast(trf(message, &[("name", &job.file_name)]), false);
-                self.announce_latest_toast();
 
                 match job.after {
                     AfterLoad::Open { path } => {
                         crate::windows::remember(self, &path);
                         self.ui.mode = Mode::Painting;
+                        self.offer_newer_copies();
                     }
-                    AfterLoad::Create(form) => {
-                        self.ui.new_project = *form;
-                        crate::new_project_advanced::complete_create(self);
-                        self.announce_latest_toast();
-                    }
+                    AfterLoad::Create(form) => crate::new_project_advanced::complete_create(self, *form),
                 }
 
                 crate::web_files::continue_drop(self, job.remaining_paths);
@@ -150,7 +160,6 @@ impl TextureCraftApp {
             Err(error) => {
                 self.session.log.warn("Project", error.clone());
                 self.toast(error, true);
-                self.announce_latest_toast();
 
                 if let AfterLoad::Open { path } = &job.after {
                     self.recovery_failed(path);
@@ -174,6 +183,7 @@ mod tests {
     use texturecraft_engine::Session;
 
     use super::*;
+    use crate::new_project_advanced::NewProjectDialog;
     use crate::state::NewProject;
 
     const QUAD: &str = "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n";
@@ -214,6 +224,11 @@ mod tests {
         sender
     }
 
+    /// The values of the open New Project form, if one is open.
+    fn form(h: &Harness<'_, TextureCraftApp>) -> Option<NewProject> {
+        h.state().framework_dialogs.get::<NewProjectDialog>().map(|dialog| dialog.value().clone())
+    }
+
     fn new_wall() -> Session {
         Session::from_mesh_bytes("quad.obj", QUAD.as_bytes(), 128, "Wall").unwrap()
     }
@@ -231,7 +246,7 @@ mod tests {
 
         h.run_steps(5);
 
-        assert!(h.query_by_label("Opening wall.obj").is_some(), "the status bar names the file");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Opening wall.obj").is_some(), "the status bar names the file");
         assert!(h.query_by_label("Cancel").is_some());
         assert_eq!((h.state().session.doc.project.name.as_str(), h.state().session.revision), (name.as_str(), revision));
     }
@@ -268,7 +283,7 @@ mod tests {
 
         let app = h.state();
         assert!(app.load_job.is_none());
-        assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("cannot read wall.tcraft")));
+        assert!(app.notices.shown().last().is_some_and(|toast| toast.error && toast.text.contains("cannot read wall.tcraft")));
         assert_eq!((app.session.doc.project.name.as_str(), app.session.revision, app.session.modified), (name.as_str(), revision, true));
     }
 
@@ -390,14 +405,13 @@ mod tests {
     fn creating_hides_the_form_and_a_failure_brings_it_back() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        h.state_mut().ui.windows.new_project = true;
         let sender = start_held_load(&mut h, AfterLoad::Create(Box::default()));
-        h.state_mut().ui.windows.new_project = false;
+        assert!(form(&h).is_none());
 
         sender.send(Err(bad_mesh())).unwrap();
         h.run_steps(3);
 
-        assert!(h.state().ui.windows.new_project, "the form is back with what was chosen");
+        assert!(form(&h).is_some(), "the form is back with what was chosen");
     }
 
     #[test]
@@ -409,7 +423,7 @@ mod tests {
         h.get_by_label("Cancel").click();
         h.run_steps(3);
 
-        assert!(h.state().ui.windows.new_project);
+        assert!(form(&h).is_some());
         assert!(h.state().session.modified, "\"Don't save\" does not stand once the new project is not made");
     }
 
@@ -443,7 +457,7 @@ mod tests {
         let app = h.state();
         assert_eq!(app.session.doc.project.name, "Wall", "the project that replaced it stays");
         assert_eq!(app.session.project_id, replacement_id);
-        assert!(app.toasts.last().is_some_and(|toast| toast.error));
+        assert!(app.notices.shown().last().is_some_and(|toast| toast.error));
     }
 
     #[test]
@@ -479,8 +493,7 @@ mod tests {
         worker.send(Err(bad_mesh())).unwrap();
         h.run_steps(3);
 
-        assert!(h.state().ui.windows.new_project);
-        assert_eq!(h.state().ui.new_project, form);
+        assert_eq!(self::form(&h), Some(form));
     }
 
     #[test]
@@ -532,12 +545,14 @@ mod tests {
     fn escape_cancels_a_load_with_hidden_chrome() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        h.state_mut().ui.hide_ui = true;
+        // A modal dialog open when the load starts waits with the windows
+        let ctx = h.ctx.clone();
+        crate::windows::open_about(h.state_mut(), &ctx);
+        h.run_steps(2);
         let _worker = start_held_load(&mut h, open_after());
-        h.state_mut().ui.windows.about = true;
         h.run_steps(2);
 
-        let indicator = h.get_by_label("Opening wall.obj");
+        let indicator = h.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Opening wall.obj");
         assert_eq!(indicator.accesskit_node().role(), egui::accesskit::Role::ProgressIndicator);
         assert!(indicator.accesskit_node().numeric_value().is_none());
         let cancel = h.get_by_label("Cancel");
@@ -548,8 +563,7 @@ mod tests {
         h.run_steps(3);
 
         assert!(!h.state().loading());
-        assert!(h.state().ui.hide_ui);
-        assert!(h.state().toasts.iter().any(|toast| toast.announce && toast.text.contains("Canceled loading")));
+        assert!(h.state().notices.shown().iter().any(|toast| toast.text.contains("Canceled loading")));
     }
 
     #[test]
@@ -558,9 +572,9 @@ mod tests {
         let mut h = harness();
         let worker = start_held_load(&mut h, open_after());
         let (control, requests) = mpsc::channel();
-        h.state_mut().control = Some(requests);
-        let (rename, renamed) = crate::ControlRequest::new("command.run".into(), json!({"id": "project.rename", "params": {"name": "After open"}}));
-        let (inspect, inspected) = crate::ControlRequest::new("session.inspect".into(), Value::Null);
+        h.state_mut().control = Some(craft::automation::ControlChannel::new(requests));
+        let (rename, renamed) = craft::automation::ControlRequest::new("command.run", json!({"id": "project.rename", "params": {"name": "After open"}}));
+        let (inspect, inspected) = craft::automation::ControlRequest::new("session.inspect", Value::Null);
 
         control.send(rename).unwrap();
         control.send(inspect).unwrap();
