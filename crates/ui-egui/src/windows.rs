@@ -79,7 +79,7 @@ fn reset_ui(app: &mut TextureCraftApp) {
 /// The cleanup confirmation can only act on the project open when it was asked.
 struct RemoveUnusedPrompt(u64);
 
-impl StackDialog for RemoveUnusedPrompt {
+impl craft::ui::dialog::StackDialog for RemoveUnusedPrompt {
     type Result = u64;
 
     fn id(&self) -> DialogId {
