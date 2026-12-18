@@ -87,11 +87,16 @@ impl craft::ui::dialog::StackDialog for RemoveUnusedPrompt {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _: &craft::ui::dialog::DialogStack) -> Option<DialogResult<u64>> {
+        use craft::ui::contract::Show as _;
         use craft::ui::dialog::Prompt;
+        use craft::ui::display::Text;
         use craft::ui::sections::{DialogRole, FooterButton};
 
-        let shown = Prompt::new(tr("Remove unused resources"), tr("Remove resources with no references in this project? Undo restores them."))
-            .alert()
+        let shown = Prompt::new(tr("Remove unused resources"), "")
+            .extras(|ui| {
+                let question = Text::new(tr("Remove resources with no references in this project? Undo restores them.")).show(ui);
+                ui.ctx().accesskit_node_builder(question.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            })
             .escape(DialogRole::Accept)
             .answers([FooterButton::new(tr("Cancel"), DialogRole::Accept), FooterButton::new(tr("Remove"), DialogRole::Destructive)])
             .show(ui);

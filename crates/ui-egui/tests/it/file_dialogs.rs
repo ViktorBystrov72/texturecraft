@@ -168,7 +168,7 @@ fn resource_cleanup_requires_confirmation_and_is_undoable() {
 
     assert!(h.state().session.images.contains_key(&unused));
     assert!(h.get_by_label("Cancel").is_focused());
-    assert!(h.query_all_by_role(egui::Role::AlertDialog).any(|node| node.accesskit_node().description().as_deref() == Some(CLEANUP_QUESTION)));
+    assert!(h.get_all_by_label(CLEANUP_QUESTION).any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite));
 
     super::click_at(&mut h, egui::pos2(10.0, 10.0));
     assert!(h.get_by_label("Cancel").is_focused());
